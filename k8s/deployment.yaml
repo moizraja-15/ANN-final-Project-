@@ -1,0 +1,151 @@
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: plant-disease-detection
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pdd-config
+  namespace: plant-disease-detection
+data:
+  FASTAPI_HOST: "0.0.0.0"
+  FASTAPI_PORT: "8000"
+  MLFLOW_TRACKING_URI: "http://mlflow:5000"
+
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pdd-api
+  namespace: plant-disease-detection
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app: pdd-api
+  template:
+    metadata:
+      labels:
+        app: pdd-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      containers:
+      - name: api
+        image: pdd-api:latest
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        env:
+        - name: FASTAPI_HOST
+          valueFrom:
+            configMapKeyRef:
+              name: pdd-config
+              key: FASTAPI_HOST
+        - name: FASTAPI_PORT
+          valueFrom:
+            configMapKeyRef:
+              name: pdd-config
+              key: FASTAPI_PORT
+        - name: MLFLOW_TRACKING_URI
+          valueFrom:
+            configMapKeyRef:
+              name: pdd-config
+              key: MLFLOW_TRACKING_URI
+        
+        # Liveliness probe
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        # Readiness probe
+        readinessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 2
+        
+        # Resource limits
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        
+        volumeMounts:
+        - name: models
+          mountPath: /app/models
+        - name: data
+          mountPath: /app/data
+      
+      volumes:
+      - name: models
+        emptyDir: {}
+      - name: data
+        emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pdd-api
+  namespace: plant-disease-detection
+  labels:
+    app: pdd-api
+spec:
+  type: NodePort
+  selector:
+    app: pdd-api
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+    nodePort: 30000
+  sessionAffinity: ClientIP
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: pdd-api-hpa
+  namespace: plant-disease-detection
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: pdd-api
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 80
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
